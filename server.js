@@ -1,7 +1,40 @@
 require('dotenv').config();
+const crypto = require('crypto');
 const express = require('express');
 const { Pool } = require('pg');
 const app = express();
+
+const adminApiToken = process.env.ADMIN_API_TOKEN;
+if (!adminApiToken || Buffer.byteLength(adminApiToken, 'utf8') < 32 || /\s/u.test(adminApiToken)) {
+    throw new Error('ADMIN_API_TOKEN must be a whitespace-free secret of at least 32 bytes');
+}
+
+const expectedAdminTokenDigest = crypto.createHash('sha256').update(adminApiToken, 'utf8').digest();
+
+function rejectUnauthorized(res) {
+    res.set('WWW-Authenticate', 'Bearer realm="postgres-rest-proxy"');
+    return res.status(401).json({ error: 'Unauthorized' });
+}
+
+function requireAdminAuthentication(req, res, next) {
+    const authorization = req.get('authorization');
+    const match = typeof authorization === 'string'
+        ? /^Bearer ([^\s]+)$/i.exec(authorization)
+        : null;
+
+    if (!match) {
+        return rejectUnauthorized(res);
+    }
+
+    const suppliedTokenDigest = crypto.createHash('sha256').update(match[1], 'utf8').digest();
+    if (!crypto.timingSafeEqual(suppliedTokenDigest, expectedAdminTokenDigest)) {
+        return rejectUnauthorized(res);
+    }
+
+    return next();
+}
+
+app.use(requireAdminAuthentication);
 app.use(express.json());
 
 const pool = new Pool({
@@ -36,4 +69,5 @@ app.get('/test-db', async (req, res) => {
 });
 
 const PORT = process.env.PORT || 5479;
-app.listen(PORT, () => console.log(`PostgreSQL REST proxy running on port ${PORT}`));
+const PROXY_HOST = process.env.PROXY_HOST || '127.0.0.1';
+app.listen(PORT, PROXY_HOST, () => console.log(`PostgreSQL REST proxy running at http://${PROXY_HOST}:${PORT}`));
